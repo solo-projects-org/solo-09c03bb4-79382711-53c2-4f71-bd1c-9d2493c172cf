@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ data.header.month }} 月度对比明细{% endblock %}
+{% block title %}{{ data.header.month }} 月度对比明细（v{{ data.header.version_id }}）{% endblock %}
 {% block content %}
 {% set h = data.header %}
 <section class="card">
@@ -7,7 +7,17 @@
     <small>（版本 v{{ h.version_id }} · 基准月 {{ h.baseline_month }} · 发布于 {{ h.created_at }}）</small>
   </h2>
   <table class="meta">
-    <tr><th>基准权重总量</th><td>{{ h.baseline_total }}</td></tr>
+    <tr><th>当前生效版本</th>
+      <td>{% if current_vid %}v{{ current_vid }}{% else %}<span class="warn">尚无</span>{% endif %}</td></tr>
+    <tr><th>本页所查版本</th>
+      <td><strong>v{{ viewed_vid }}</strong>
+        {% if viewed_vid == current_vid %}
+          <span class="badge ok">当前生效版本</span>
+        {% else %}
+          <span class="badge bad">历史版本（只读回查）</span>
+        {% endif %}
+      </td></tr>
+    <tr><th>基准权重总量</th><td>{{ h.baseline_total }}（来自所查版本 v{{ h.version_id }} 的固定快照）</td></tr>
     <tr><th>入选型号基准权重</th><td>{{ h.covered_weight }}</td></tr>
     <tr><th>覆盖比例</th><td><strong>{{ '%.2f%%' | format(h.coverage * 100) }}</strong></td></tr>
     <tr><th>比较状态</th><td>
@@ -54,6 +64,6 @@
     {% endfor %}
     </tbody>
   </table>
-  <p><a href="{{ url_for('index') }}">← 返回结果总览</a></p>
+  <p><a href="{{ url_for('index', version_id=viewed_vid) }}">← 返回结果总览（v{{ viewed_vid }}）</a></p>
 </section>
 {% endblock %}

@@ -312,6 +312,25 @@ def current_version_id(conn: sqlite3.Connection) -> int | None:
     return row["version_id"] if row else None
 
 
+def resolve_version_id(conn: sqlite3.Connection, requested: int | None = None) -> int | None:
+    """解析本次查询实际使用的版号。
+
+    显式指定版号时按该版回查（即使它已成为历史版本）；未指定时取当前
+    生效版号。必须在同一个读快照事务内调用，保证与随后读取的结果行、
+    版本历史和当前标记来自同一个已提交状态。
+    """
+    if requested is not None:
+        return requested
+    return current_version_id(conn)
+
+
+def version_exists(conn: sqlite3.Connection, version_id: int) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM result_versions WHERE version_id = ?", (version_id,)
+    ).fetchone()
+    return row is not None
+
+
 def list_published_months(conn: sqlite3.Connection, version_id: int | None = None) -> list[sqlite3.Row]:
     vid = version_id or current_version_id(conn)
     if vid is None:

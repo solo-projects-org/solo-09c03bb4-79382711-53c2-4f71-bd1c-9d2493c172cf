@@ -1,20 +1,44 @@
 {% extends "base.html" %}
 {% block content %}
 
+{% if missing_vid %}
 <section class="card">
-  <h2>运行状态</h2>
+  <p class="flash error" style="margin:0">版本 v{{ missing_vid }} 不存在，已为你展示当前最新已提交版本。</p>
+</section>
+{% endif %}
+
+<section class="card">
+  <h2>所查版本</h2>
   <table class="meta">
-    <tr><th>当前基准月</th><td>
-      {% if baseline %}<strong>{{ baseline }}</strong>（型号权重 = 该月两线合计检验数）
-      {% else %}<span class="warn">未设置</span>{% endif %}
-    </td></tr>
     <tr><th>当前生效版本</th>
       <td>{% if current_vid %}v{{ current_vid }}{% else %}<span class="warn">尚无已发布结果</span>{% endif %}</td></tr>
+    <tr><th>本页所查版本</th>
+      <td>
+        {% if viewed_vid %}
+          <strong>v{{ viewed_vid }}</strong>
+          {% if current_vid and viewed_vid == current_vid %}
+            <span class="badge ok">当前生效版本</span>
+          {% else %}
+            <span class="badge bad">历史版本（只读回查）</span>
+            <a href="{{ url_for('index') }}">切回当前生效版本 v{{ current_vid }}</a>
+          {% endif %}
+        {% else %}<span class="warn">尚无已发布结果</span>{% endif %}
+      </td></tr>
+    <tr><th>所查版本基准月</th><td>
+      {% if baseline %}<strong>{{ baseline }}</strong>（型号权重 = 该月两线合计检验数；随版本固定）
+      {% else %}<span class="warn">未设置</span>{% endif %}
+    </td></tr>
   </table>
+  <p class="hint">
+    总览与月份明细通过版号联动：在历史版本总览中点月份、或在历史明细中返回，
+    都保持同一版号，不会跳到最新版。
+  </p>
 </section>
 
 <section class="card">
-  <h2>各月加权良率（当前版本）</h2>
+  <h2>各月加权良率
+    <small>（{% if viewed_vid %}所查版本 v{{ viewed_vid }}{% else %}当前版本{% endif %}）</small>
+  </h2>
   {% if rows %}
   <table>
     <thead>
@@ -26,7 +50,8 @@
     <tbody>
     {% for r in rows %}
       <tr>
-        <td><a href="{{ url_for('month_detail', month=r.month) }}">{{ r.month }}</a></td>
+        <td><a href="{{ url_for('month_detail', month=r.month, version_id=viewed_vid) }}">{{ r.month }}</a>
+            <small class="na">v{{ r.version_id }}</small></td>
         {% if r.comparable %}
           <td class="num">{{ '%.2f%%' | format(r.yield_a * 100) }}</td>
           <td class="num">{{ '%.2f%%' | format(r.yield_b * 100) }}</td>
@@ -52,7 +77,7 @@
   <h2>发布版本历史</h2>
   {% if versions %}
   <table>
-    <thead><tr><th>版本</th><th>基准月</th><th>发布时间</th><th>说明</th><th>状态</th></tr></thead>
+    <thead><tr><th>版本</th><th>基准月</th><th>发布时间</th><th>说明</th><th>状态</th><th>回查</th></tr></thead>
     <tbody>
     {% for v in versions %}
       <tr>
@@ -61,6 +86,7 @@
         <td>{{ v.created_at }}</td>
         <td>{{ v.note }}</td>
         <td>{% if v.is_current %}<span class="badge ok">当前</span>{% else %}历史版本{% endif %}</td>
+        <td><a href="{{ url_for('index', version_id=v.version_id) }}">查看 v{{ v.version_id }} 总览</a></td>
       </tr>
     {% endfor %}
     </tbody>

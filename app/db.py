@@ -153,3 +153,25 @@ def write_transaction(conn: sqlite3.Connection):
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+
+@contextmanager
+def read_transaction(conn: sqlite3.Connection):
+    """Run a batch of read-only statements against one committed snapshot.
+
+    A deferred ``BEGIN`` in WAL mode only acquires a read lock: it never
+    blocks a concurrent writer (``publish``) and writers never wait on
+    these readers, so a query that is still reading cannot delay a
+    release. Every statement inside sees the same snapshot, which keeps
+    the result rows, the current-version pointer and the version history
+    consistent even if a publish commits halfway through the request.
+    Queries arriving while a recalculation is uncommitted keep reading
+    the previously published version in full.
+    """
+    conn.execute("BEGIN")
+    try:
+        yield conn
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise

@@ -2,7 +2,7 @@
 {% block content %}
 <section class="card">
   <h2>404</h2>
-  <p>未找到该月份的已发布结果。</p>
-  <p><a href="{{ url_for('index') }}">← 返回结果总览</a></p>
+  <p>未找到该月份在所查版本中的已发布结果（可能是月份或版号不存在）。</p>
+  <p><a href="{{ url_for('index') }}">← 返回结果总览（当前生效版本）</a></p>
 </section>
 {% endblock %}

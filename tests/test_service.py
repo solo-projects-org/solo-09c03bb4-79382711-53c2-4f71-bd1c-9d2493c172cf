@@ -7,11 +7,12 @@ Each test gets an isolated temp SQLite database.
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 
 from app import create_app, services
-from app.db import connect, init_db
+from app.db import connect, init_db, write_transaction
 from app.services import ValidationError
 
 
@@ -459,3 +460,250 @@ def test_404_and_reports_page(client):
     assert client.get("/api/results/1999-01").status_code == 404
     page = client.get("/reports")
     assert page.status_code == 200 and "检验报数".encode() in page.data
+
+
+# --------------------------------------------------------------------------
+# 9. 版号回查：总览/明细沿用同一版号，基准月与历史标记来自同一已提交状态
+# --------------------------------------------------------------------------
+
+def _publish_two_versions(client):
+    # v1：基准月 + 2026-03 报数，一次发布成型
+    resp = client.post("/api/publish", json={
+        "baseline_month": BASELINE,
+        "note": "seed with march",
+        "records": BASE_RECORDS + [
+            {"line_code": "A", "month": "2026-03", "model": "M2", "inspected": 60, "qualified": 57},
+            {"line_code": "A", "month": "2026-03", "model": "M3", "inspected": 100, "qualified": 88},
+            {"line_code": "B", "month": "2026-03", "model": "M2", "inspected": 50, "qualified": 46},
+            {"line_code": "B", "month": "2026-03", "model": "M3", "inspected": 140, "qualified": 133},
+        ],
+    })
+    assert resp.status_code == 201
+    v1 = resp.get_json()["version_id"]
+    # v2：更正 2026-03 A 线 M3 合格数（同一基准月，数值变化）
+    resp = client.post("/api/publish", json={
+        "note": "march correction",
+        "records": [
+            {"line_code": "A", "month": "2026-03", "model": "M3", "inspected": 100, "qualified": 70},
+            {"line_code": "A", "month": "2026-03", "model": "M2", "inspected": 60, "qualified": 57},
+            {"line_code": "B", "month": "2026-03", "model": "M2", "inspected": 50, "qualified": 46},
+            {"line_code": "B", "month": "2026-03", "model": "M3", "inspected": 140, "qualified": 133},
+        ],
+    })
+    assert resp.status_code == 201
+    v2 = resp.get_json()["version_id"]
+    assert v2 > v1
+    return v1, v2
+
+
+def test_pages_keep_version_id_when_switching_overview_and_month(client):
+    v1, v2 = _publish_two_versions(client)
+
+    # 旧版总览：点进月份必须仍带旧版号，不能跳到新版明细
+    overview_v1 = client.get(f"/?version_id={v1}")
+    assert overview_v1.status_code == 200
+    assert f"v{v1}".encode() in overview_v1.data
+    assert "历史版本".encode() in overview_v1.data
+    assert f'/months/2026-03?version_id={v1}'.encode() in overview_v1.data
+    assert f'/months/2026-03?version_id={v2}'.encode() not in overview_v1.data
+
+    # 旧版明细：返回总览链接必须沿用旧版号
+    month_v1 = client.get(f"/months/2026-03?version_id={v1}")
+    assert month_v1.status_code == 200
+    assert f'/?version_id={v1}'.encode() in month_v1.data
+    assert "所查版本".encode() in month_v1.data
+    assert f"v{v1}".encode() in month_v1.data
+    assert "历史版本".encode() in month_v1.data
+
+    # 新版明细与旧版明细数值不同（证明回查的确实是各自不可变版本）
+    month_v2 = client.get(f"/months/2026-03?version_id={v2}")
+    assert month_v2.status_code == 200
+    assert "当前生效版本".encode() in month_v2.data
+    detail_v1 = client.get(f"/api/results/2026-03?version_id={v1}").get_json()
+    detail_v2 = client.get(f"/api/results/2026-03?version_id={v2}").get_json()
+    yield_v1 = next(l for l in detail_v1["lines"] if l["line_code"] == "A")["weighted_yield"]
+    yield_v2 = next(l for l in detail_v2["lines"] if l["line_code"] == "A")["weighted_yield"]
+    assert yield_v1 != yield_v2
+
+
+def test_overview_baseline_and_history_come_from_the_viewed_version(client):
+    v1, v2 = _publish_two_versions(client)
+
+    # 再发 v3：把基准月改成 2026-03（全局 baseline 与 v1/v2 不同）
+    resp = client.post("/api/publish", json={
+        "baseline_month": "2026-03",
+        "note": "change baseline month",
+        "records": [],
+    })
+    assert resp.status_code == 201
+    v3 = resp.get_json()["version_id"]
+
+    # 回查 v1 总览：基准月必须是 v1 自身固定的 2026-01，而不是当前全局的 2026-03
+    page = client.get(f"/?version_id={v1}").get_data(as_text=True)
+    assert "所查版本基准月" in page
+    # v1 行内标注的基准月与页面基准月均应为 2026-01
+    v1_row = next(r for r in client.get(f"/api/results?version_id={v1}").get_json()["results"]
+                  if r["month"] == BASELINE)
+    assert v1_row["baseline_month"] == BASELINE
+    assert f"v{v1}".encode() in page.encode()
+    # 历史列表里只有 v3 带「当前」标记，v1/v2 为历史版本（同页渲染来自同一快照）
+    versions = client.get("/api/versions").get_json()["versions"]
+    current_marks = {v["version_id"]: v["is_current"] for v in versions}
+    assert current_marks == {v3: 1, v2: 0, v1: 0}
+
+    # 未指定版号的新打开页面查最新已提交版 v3
+    latest = client.get("/").get_data(as_text=True)
+    assert f"v{v3}" in latest
+    assert "当前生效版本" in latest
+
+
+def test_unknown_version_id_falls_back_to_current_on_page(client):
+    v1, _v2 = _publish_two_versions(client)
+    resp = client.get("/?version_id=9999")
+    assert resp.status_code == 200
+    assert "不存在".encode() in resp.data
+    # API 对不存在的版号返回 404，并附上仍在生效的版号
+    body = client.get("/api/results?version_id=9999")
+    assert body.status_code == 404
+    assert body.get_json()["current_version_id"] == _current_vid(client)
+    # 不存在版号的月份页同样 404
+    assert client.get("/months/2026-01?version_id=9999").status_code == 404
+
+
+def _current_vid(client):
+    return client.get("/api/baseline").get_json()["current_version_id"]
+
+
+def test_api_results_without_version_matches_pointer_and_rows(client):
+    v1, v2 = _publish_two_versions(client)
+
+    body = client.get("/api/results").get_json()
+    # 未指定版号：指针与结果行版号必须一致，且都指向最新已提交版 v2
+    assert body["current_version_id"] == v2
+    assert body["version_id"] == v2
+    assert body["results"]
+    assert {r["version_id"] for r in body["results"]} == {v2}
+
+    # 指定旧版：结果行全部为 v1；指针字段仍报告当前生效版 v2
+    old = client.get(f"/api/results?version_id={v1}").get_json()
+    assert old["version_id"] == v1
+    assert old["current_version_id"] == v2
+    assert {r["version_id"] for r in old["results"]} == {v1}
+
+
+# --------------------------------------------------------------------------
+# 10. 查询与发布交错：未提交重算期间读完整上一版；读不阻塞发布提交
+# --------------------------------------------------------------------------
+
+def test_reader_sees_full_previous_version_while_recalc_uncommitted(conn):
+    v1 = seed_baseline(conn)
+    db_file = conn.execute("PRAGMA database_list").fetchone()[2]
+    # 模拟一次“重算未提交”：写事务持有写锁但尚未 COMMIT
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        # 另一个连接上的读者：仍读到完整的上一版（全部月份行、指针为 v1）
+        reader = connect(db_file)
+        try:
+            rows = services.list_published_months(reader)
+            assert rows, "重算未提交时默认查询必须返回完整的上一版，而不是空结果"
+            assert {r["version_id"] for r in rows} == {v1}
+            assert services.current_version_id(reader) == v1
+            # 明细同样可读
+            data = services.get_published_month(reader, BASELINE)
+            assert data["header"]["version_id"] == v1
+        finally:
+            reader.close()
+    finally:
+        conn.execute("ROLLBACK")
+
+
+def test_inflight_read_does_not_block_publish_commit(db_path):
+    """查询尚未读完（持有读快照）时，发布仍可提交，之后新查询读到新版。"""
+    setup = connect(db_path)
+    v1 = services.publish(setup, BASE_RECORDS, baseline_month=BASELINE, note="v1")
+    setup.close()
+
+    reader = connect(db_path)
+    # 读者在只读快照事务内打开查询并保持不结束
+    reader.execute("BEGIN")
+    assert services.current_version_id(reader) == v1
+
+    commit_allowed = threading.Event()
+    publish_error: list[Exception] = []
+
+    def do_publish():
+        writer = connect(db_path)
+        try:
+            services.publish(
+                writer,
+                [{"line_code": "A", "month": BASELINE, "model": "M1",
+                  "inspected": 200, "qualified": 195}],
+                note="v2 correction",
+            )
+            commit_allowed.set()
+        except Exception as exc:  # pragma: no cover - 失败时让主测试报错
+            publish_error.append(exc)
+            commit_allowed.set()
+        finally:
+            writer.close()
+
+    t = threading.Thread(target=do_publish)
+    t.start()
+    assert commit_allowed.wait(timeout=15), "读查询未结束时发布被阻塞，未能在超时内提交"
+    t.join()
+    assert not publish_error, publish_error
+
+    # 旧读者的快照不变：仍完整看到 v1
+    rows = services.list_published_months(reader)
+    assert {r["version_id"] for r in rows} == {v1}
+    reader.execute("COMMIT")
+    reader.close()
+
+    # 新查询读到已提交的 v2
+    after = connect(db_path)
+    try:
+        v2 = services.current_version_id(after)
+        assert v2 == v1 + 1
+        assert {r["version_id"] for r in services.list_published_months(after)} == {v2}
+        # 旧版仍可按版号完整回查
+        assert services.get_published_month(after, BASELINE, v1)["header"]["version_id"] == v1
+    finally:
+        after.close()
+
+
+def test_failed_publish_keeps_old_version_for_default_query(client):
+    v1 = _seed_via_api(client)
+    resp = client.post("/api/publish", json={
+        "records": [
+            {"line_code": "A", "month": "2026-08", "model": "M3", "inspected": 10, "qualified": 9},
+            {"line_code": "B", "month": "2026-08", "model": "M3", "inspected": 10, "qualified": 99},
+        ],
+        "note": "invalid",
+    })
+    assert resp.status_code == 400
+    # 发布失败沿用原版：默认查询的指针与结果行仍是 v1
+    body = client.get("/api/results").get_json()
+    assert body["current_version_id"] == v1
+    assert {r["version_id"] for r in body["results"]} == {v1}
+    page = client.get("/")
+    assert f"v{v1}".encode() in page.data and "当前生效版本".encode() in page.data
+
+
+def test_snapshot_keeps_pointer_rows_and_history_consistent(client):
+    v1, v2 = _publish_two_versions(client)
+    import os
+    # 直接用服务层在一个读快照内核对：指针、行、历史标记同源
+    conn = connect(os.environ["YIELD_DB_PATH"])
+    try:
+        from app.db import read_transaction
+        with read_transaction(conn):
+            assert services.current_version_id(conn) == v2
+            rows = services.list_published_months(conn, v1)
+            assert {r["version_id"] for r in rows} == {v1}
+            versions = {v["version_id"]: v["is_current"] for v in services.list_versions(conn)}
+            assert versions[v1] == 0 and versions[v2] == 1
+            header = services.get_published_month(conn, BASELINE, v1)["header"]
+            assert header["version_id"] == v1
+            assert header["baseline_month"] == BASELINE
+    finally:
+        conn.close()

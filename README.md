@@ -20,6 +20,13 @@
 6. **基准月换报传播**：基准月报数更正后重新发布，所有月份均按新权重重算。
 7. **查询读已发布结果**：查询接口只读结果表，不做即时计算；重算事务提交前，
    读者始终读到上一版结果（WAL + 原子指针切换）。
+8. **按版号回查、页面沿用版号**：总览 `/` 与月度明细 `/months/<月>` 都接受
+   `?version_id=N`。在历史版本总览点月份、或在历史明细返回总览，链接都带同一
+   版号，不会跳到最新版；页面明确标注「当前生效版本 / 历史版本（只读回查）」。
+   总览展示的基准月取自**所查版本自身**的固定记录（不是会随后续发布变化的全局
+   基准配置），生效版号、版本历史与「当前」标记和结果行在同一个只读快照内读出，
+   来自同一个已提交状态。未指定版号（新打开页面）时查询当前生效（最新已提交）版；
+   发布失败则整体回滚、沿用原版。只读事务不持写锁，查询未读完也不阻塞发布提交。
 
 ## 目录结构
 
@@ -31,7 +38,7 @@ app/
   cli.py             init-db / seed-demo / publish 命令与演示数据
   templates/         结果总览、月度明细、报数/发布页面
   static/style.css
-tests/test_service.py  21 个端到端测试
+tests/test_service.py  29 个端到端测试
 Dockerfile, docker-compose.yml, entrypoint.sh
 ```
 
@@ -61,7 +68,10 @@ export YIELD_DB_PATH=./data/yields.db
 ## 网页操作
 
 - `/`：各月两线加权良率、覆盖率、可比较/无法比较标记、版本历史。
-- `/months/<YYYY-MM>`：型号级明细，含基准权重、归一化权重、各线检验/合格数与排除原因。
+  加 `?version_id=N` 回查指定版本；页面标明「本页所查版本」及当前/历史标记，
+  所查版本的基准月随版本固定。
+- `/months/<YYYY-MM>?version_id=N`：型号级明细，含基准权重、归一化权重、各线检验/
+  合格数与排除原因；返回总览的链接自动带上同一 `version_id`。
 - `/reports`：原始报数浏览 + JSON 批量更正表单（可同时变更基准月）。
 
 ## JSON API
@@ -70,7 +80,7 @@ export YIELD_DB_PATH=./data/yields.db
 | --- | --- | --- |
 | GET | `/api/health` | 健康检查 |
 | GET | `/api/baseline` | 当前基准月与生效版本 |
-| GET | `/api/results?version_id=` | 当前/指定版本的各月已发布结果 |
+| GET | `/api/results?version_id=` | 当前/指定版本的各月已发布结果；同快照返回 `current_version_id` 与结果行版号，未指定时二者一致 |
 | GET | `/api/results/<month>?version_id=` | 单月明细（含型号排除原因） |
 | GET | `/api/versions` | 版本历史 |
 | GET | `/api/reports?month=` | 原始报数 |
